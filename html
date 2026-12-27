@@ -1,0 +1,125 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Nili trading prototype</title>
+<meta name="claude:search" content="A demo perpetual futures trading terminal with a candle chart, liquidity heatmap, volume, order book, recent trades, market and limit orders, leverage, take profit and stop loss, positions and history. All data is simulated.">
+<link href="https://fonts.googleapis.com/css2?family=Sora:wght@400;600;800&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:dark;--bg:#090a1f;--card:#12143a;--soft:#1d2053;--ink:#eef0ff;--mute:#8b90c4;--up:#3df0c2;--down:#ff5d8f;--gold:#ffc857;padding:env(safe-area-inset-top,0) 0 env(safe-area-inset-bottom,0)}
+*{box-sizing:border-box;margin:0}
+body{background:var(--bg);color:var(--ink);font:12px Sora,system-ui,sans-serif;padding:8px;font-variant-numeric:tabular-nums}
+button,input,select{font:inherit;color:var(--ink);background:var(--soft);border:0;border-radius:10px;padding:8px 10px}
+button{cursor:pointer}.on{background:var(--ink);color:var(--bg)}
+.card{background:var(--card);border-radius:16px;padding:12px;min-width:0}
+.bar{display:flex;flex-wrap:wrap;gap:6px 22px;align-items:center}
+.mute,small{color:var(--mute)}small{display:block}.up{color:var(--up)}.down{color:var(--down)}
+main{display:grid;gap:8px;margin-top:8px;grid-template-columns:minmax(0,1fr) 250px 280px;grid-template-areas:"ch bk od" "ac ac od"}
+.ch{grid-area:ch}.bk{grid-area:bk}.od{grid-area:od}.ac{grid-area:ac;overflow-x:auto;min-height:170px}
+canvas{width:100%;height:470px;display:block;margin-top:8px}
+.r{display:grid;grid-template-columns:repeat(3,1fr);padding:3px 4px;cursor:pointer}.r span+span{text-align:right}
+.seg{display:flex;gap:6px;margin-bottom:8px}.od .seg>*{flex:1}
+label{display:block;margin:8px 0 3px;color:var(--mute)}.od input{width:100%}input[type=range]{padding:0;accent-color:var(--gold)}
+.line{display:flex;justify-content:space-between;margin:5px 0}
+#go{width:100%;padding:14px;font-weight:800;color:var(--bg);margin:10px 0}
+table{width:100%;border-collapse:collapse;white-space:nowrap}td,th{text-align:left;padding:6px 8px 6px 0}th{color:var(--mute);font-weight:400}
+@media(max-width:1000px){main{grid-template-columns:1fr 1fr;grid-template-areas:"ch ch" "bk od" "ac ac"}}
+@media(max-width:600px){main{grid-template-columns:minmax(0,1fr);grid-template-areas:"ch" "od" "bk" "ac"}canvas{height:340px}}
+
+button{background:linear-gradient(135deg,#2b2f75,#4a2f7d)}button:hover{filter:brightness(1.18)}
+.seg button.on,#tfs button.on{background:linear-gradient(135deg,#8b7cff,#4cc9f0);color:#090a1f;font-weight:600}
+#sides button.on:first-child{background:linear-gradient(135deg,#3df0c2,#4cc9f0)}
+#sides button.on:last-child{background:linear-gradient(135deg,#ff5d8f,#ff9f68)}
+</style></head><body>
+<header class="card bar"><b style="font-size:20px">Nili</b><select id="coin" aria-label="Market"></select>
+<b id="price" style="font-size:22px"></b><div><small>Oracle</small><span id="oracle"></span></div><div><small>24h change</small><span id="chg"></span></div><div><small>24h volume</small><span id="vol"></span></div><div><small>Open interest</small><span id="oi"></span></div><div><small>Funding / countdown</small><span id="fund"></span></div>
+<span class="mute" style="margin-left:auto">Demo. Simulated data, no real money.</span></header>
+<main>
+<section class="card ch"><div class="bar" id="tfs" style="gap:4px"></div><div id="ohlc" class="mute" style="margin-top:8px"></div><canvas id="c" aria-label="Simulated candle chart"></canvas></section>
+<section class="card bk"><div class="seg"><button id="tb" class="on">Order book</button><button id="tt">Trades</button></div><div id="book"></div></section>
+<section class="card od">
+<div class="seg" id="types"><button class="on">Market</button><button>Limit</button></div>
+<div class="seg" id="sides"><button class="on">Buy / Long</button><button>Sell / Short</button></div>
+<div class="line"><span class="mute">Available</span><b id="bal"></b></div>
+<div id="lim" hidden><label for="px">Limit price</label><input id="px" inputmode="decimal"></div>
+<label for="pct">Margin: <b id="pv"></b></label><input id="pct" type="range" max="100" value="10">
+<label for="lev">Leverage: <b id="lv"></b></label><input id="lev" type="range" min="1" max="40" value="10">
+<label for="tp">Take profit price (optional)</label><input id="tp" inputmode="decimal">
+<label for="sl">Stop loss price (optional)</label><input id="sl" inputmode="decimal">
+<button id="go"></button><div id="msg" role="status" class="mute"></div>
+<div id="sum"></div>
+</section>
+<section class="card ac"><div class="seg" id="tabs"><button class="on">Positions</button><button>Open orders</button><button>History</button></div><table id="tbl"></table></section>
+</main>
+<script>
+const $=i=>document.getElementById(i),R=Math.random;
+const f=v=>v.toLocaleString('en-US',{maximumFractionDigits:v<100?3:v<10000?2:0,minimumFractionDigits:v<100?3:0});
+const usd=v=>'$'+v.toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2});
+const P={HYPE:69.75,BTC:100000,ETH:3500,SOL:180},O={...P},S={},walls={},trades=[];
+let coin='HYPE',tf='1h',type=0,side=0,tab=0,view=0,bal=10000,n=0;
+const pos=[],ords=[],hist=[];
+function series(){return S[coin+tf]??=(()=>{let c=P[coin];const vol={'5m':.0025,'1h':.007,'1D':.025}[tf];return Array.from({length:110},()=>{const o=c*(1+(R()-.5)*vol);const k={o,c,h:Math.max(o,c)*(1+R()*vol/3),l:Math.min(o,c)*(1-R()*vol/3),v:R()**3+.1};c=o;return k}).reverse()})()}
+for(const k in P)walls[k]=Array.from({length:12},()=>({p:P[k]*(1+(R()-.5)*.05),s:R()}));
+const liq=(e,l,d)=>e*(1-d*.95/l),pnl=p=>Math.max(-p.m,(P[p.coin]/p.entry-1)*p.d*p.m*p.lev);
+const log=(c,what,px)=>hist.unshift([new Date().toLocaleTimeString('en-GB'),c,what,f(px)]);
+function fill(o,px){pos.push({...o,entry:px});log(o.coin,(o.d>0?'Open long ':'Open short ')+o.lev+'×',px)}
+function close(p,why){bal+=p.m+pnl(p);pos.splice(pos.indexOf(p),1);log(p.coin,why+' ('+usd(pnl(p))+')',P[p.coin]);table()}
+function step(){
+ n++;
+ for(const k in P){P[k]*=1+(R()-.5)*.0012}
+ for(const key in S){const k=key.replace(/(5m|1h|1D)$/,''),a=S[key],b=a.at(-1);b.c=P[k];b.h=Math.max(b.h,b.c);b.l=Math.min(b.l,b.c);b.v+=R()*.02;if(n%30==0){a.push({o:b.c,c:b.c,h:b.c,l:b.c,v:.1});a.shift()}}
+ for(const o of [...ords])if((P[o.coin]-o.px)*o.d<=0){ords.splice(ords.indexOf(o),1);fill(o,o.px)}
+ for(const p of [...pos]){const x=P[p.coin],d=p.d;if((x-liq(p.entry,p.lev,d))*d<=0)close(p,'Liquidated');else if(p.tp&&(x-p.tp)*d>=0)close(p,'Take profit');else if(p.sl&&(x-p.sl)*d<=0)close(p,'Stop loss')}
+ trades.unshift([P[coin],R()*40,R()>.5]);trades.length=Math.min(trades.length,26);
+ render();
+}
+function draw(){
+ const c=$('c'),dp=devicePixelRatio||1,W=c.clientWidth,H=c.clientHeight;c.width=W*dp;c.height=H*dp;const g=c.getContext('2d');g.scale(dp,dp);g.font='11px Sora,sans-serif';
+ const k=series(),hi=Math.max(...k.map(x=>x.h))*1.003,lo=Math.min(...k.map(x=>x.l))*.997,PH=H*.78,y=v=>(hi-v)/(hi-lo)*PH,w=W-62,s=w/k.length,mv=Math.max(...k.map(x=>x.v));
+ for(let i=0;i<6;i++){const v=hi-(hi-lo)*i/5;g.fillStyle='#1d2053';g.fillRect(0,y(v),w,1);g.fillStyle='#8b90c4';g.fillText(f(v),w+6,y(v)+9)}
+ walls[coin].forEach(q=>{g.fillStyle=`rgba(139,124,255,${.08+q.s*.3})`;if(q.p<hi&&q.p>lo)g.fillRect(w*.45,y(q.p),w*.55,3+q.s*8)});
+ k.forEach((x,i)=>{const X=i*s,col=x.c>=x.o?'#3df0c2':'#ff5d8f';g.fillStyle=col;g.fillRect(X+s/2,y(x.h),1,y(x.l)-y(x.h));g.fillRect(X+1,y(Math.max(x.o,x.c)),s-2,Math.max(1,Math.abs(y(x.o)-y(x.c))));g.globalAlpha=.4;const h=x.v/mv*H*.18;g.fillRect(X+1,H-h,s-2,h);g.globalAlpha=1});
+ const mark=(v,col,t)=>{const Y=Math.max(8,Math.min(PH,y(v)));g.strokeStyle=g.fillStyle=col;g.setLineDash([4,4]);g.beginPath();g.moveTo(0,Y);g.lineTo(w,Y);g.stroke();g.fillText(t,4,Y-4);g.fillRect(w,Y-9,62,17);g.fillStyle='#090a1f';g.fillText(f(v),w+6,Y+4)};
+ mark(P[coin],'#eef0ff','');pos.filter(p=>p.coin===coin).forEach(p=>{mark(p.entry,p.d>0?'#3df0c2':'#ff5d8f','Entry');mark(liq(p.entry,p.lev,p.d),'#ffc857','Liquidation')});
+ const b=k.at(-1);$('ohlc').textContent=`${coin}-USDC ${tf}   O ${f(b.o)}  H ${f(b.h)}  L ${f(b.l)}  C ${f(b.c)}`;
+}
+function book(){
+ const p=P[coin],t=p<100?.001:p<1000?.01:p<10000?.1:1,row=(a,cls,bg)=>`<div class="r ${cls}" data-p="${a[0]}" ${bg?`style="background:linear-gradient(to left,${bg} ${a[3]}%,transparent 0)"`:''}><span>${f(a[0])}</span><span>${a[1].toFixed(2)}</span><span>${a[2]}</span></div>`;
+ const side=d=>{let sum=0;return Array.from({length:10},(_,i)=>{const z=R()*60+1;sum+=z;return[p+d*t*(i+1),z,sum.toFixed(1),Math.min(100,sum/4)]})};
+ $('book').innerHTML=`<div class="r mute"><span>Price</span><span>Size</span><span>${view?'':'Total'}</span></div>`+(view?trades.map(x=>row([x[0],x[1],''],x[2]?'up':'down')).join(''):side(1).reverse().map(a=>row(a,'down','#ff5d8f22')).join('')+`<div class="line"><span class="mute">Spread</span><span>${f(t*2)}</span></div>`+side(-1).map(a=>row(a,'up','#3df0c222')).join(''));
+}
+function table(){
+ const head=[['Market','Size','Entry','Mark','PnL','Liq. price',''],['Market','Side','Limit price','Value',''],['Time','Market','Action','Price']][tab];
+ const rows=tab==0?pos.map(p=>[p.coin+(p.d>0?' long ':' short ')+p.lev+'×',(p.m*p.lev/p.entry).toFixed(4),f(p.entry),f(P[p.coin]),usd(pnl(p)),f(liq(p.entry,p.lev,p.d)),p]):tab==1?ords.map(o=>[o.coin,o.d>0?'Long':'Short',f(o.px),usd(o.m*o.lev),o]):hist;
+ const t=$('tbl');t.replaceChildren();const add=(cells,tag)=>{const tr=t.insertRow();cells.forEach(c=>{const td=document.createElement(tag);if(typeof c==='object'){const b=document.createElement('button');b.textContent=tab?'Cancel':'Close';b.onpointerdown=()=>{if(tab){ords.splice(ords.indexOf(c),1);bal+=c.m;table()}else close(c,'Closed')};td.append(b)}else td.textContent=c;tr.append(td)})};
+ add(head,'th');rows.forEach(r=>add(r,'td'));if(!rows.length)add(['Nothing here yet'],'td');
+}
+function form(){
+ const m=bal*$('pct').value/100,l=+$('lev').value,px=type&&+$('px').value||P[coin],d=side?-1:1;
+ $('pv').textContent=usd(m);$('lv').textContent=l+'×';$('bal').textContent=usd(bal);$('go').textContent=(type?'Place limit ':'')+(side?'Sell / Short ':'Buy / Long ')+coin;$('go').style.background=side?'linear-gradient(135deg,#ff5d8f,#ff9f68)':'linear-gradient(135deg,#3df0c2,#4cc9f0)';
+ $('sum').innerHTML=[['Liquidation price',f(liq(px,l,d))],['Order value',usd(m*l)],['Margin required',usd(m)],['Est. fee',usd(m*l*(type?.00015:.00045))]].map(([a,b])=>`<div class="line"><span class="mute">${a}</span><span>${b}</span></div>`).join('');
+}
+function render(){
+ const p=P[coin],c=(p/(O[coin]*.991)-1)*100,s=3600-Math.floor(Date.now()/1000)%3600;
+ $('price').textContent=f(p);$('oracle').textContent=f(p*1.0002);$('chg').textContent=(c>0?'+':'')+c.toFixed(2)+'%';$('chg').className=c<0?'down':'up';$('vol').textContent='$112.0M';$('oi').textContent='$1.33B';
+ $('fund').textContent=`0.0013%  ${String(s/60|0).padStart(2,'0')}:${String(s%60).padStart(2,'0')}`;
+ draw();if(n%2==0)book();form();if(tab<2)table();
+}
+function pick(box,cb){[...$(box).children].forEach((b,i,a)=>b.onclick=()=>{a.forEach(x=>x.classList.toggle('on',x===b));cb(i)})}
+pick('types',i=>{type=i;$('lim').hidden=!i;$('px').value=P[coin].toFixed(3);form()});pick('sides',i=>{side=i;form()});pick('tabs',i=>{tab=i;table()});
+for(const t of ['5m','1h','1D']){const b=document.createElement('button');b.textContent=t;b.className=t===tf?'on':'';$('tfs').append(b)}
+pick('tfs',i=>{tf=['5m','1h','1D'][i];draw()});
+for(const k in P)$('coin').add(new Option(k+'-USDC',k));
+$('coin').onchange=e=>{coin=e.target.value;trades.length=0;$('px').value=$('tp').value=$('sl').value='';$('msg').textContent='';book();render()};
+$('tb').onclick=$('tt').onclick=e=>{view=e.target.id==='tt'?1:0;$('tb').classList.toggle('on',!view);$('tt').classList.toggle('on',!!view);book()};
+$('book').onpointerdown=e=>{const r=e.target.closest('[data-p]');if(r){$('types').children[1].click();$('px').value=(+r.dataset.p).toFixed(3);form()}};
+$('pct').oninput=$('lev').oninput=$('px').oninput=form;
+$('go').onclick=()=>{
+ const m=bal*$('pct').value/100,d=side?-1:1,px=type?+$('px').value:P[coin],tp=+$('tp').value,sl=+$('sl').value;
+ const bad=!(m>0)?'Set a margin above 0.':!(px>0)?'Enter a limit price.':tp&&(tp-px)*d<=0?'Take profit is on the wrong side of the price.':sl&&(px-sl)*d<=0?'Stop loss is on the wrong side of the price.':'';
+ if(bad){$('msg').textContent=bad;return}
+ const o={coin,d,m,lev:+$('lev').value,px,tp,sl};bal-=m;
+ if(type&&(P[coin]-px)*d>0){ords.push(o);$('msg').textContent='Limit order placed.'}else{fill(o,P[coin]);$('msg').textContent='Order filled.'}
+ table();form();
+};
+book();render();table();setInterval(step,600);
+</script></body></html>
